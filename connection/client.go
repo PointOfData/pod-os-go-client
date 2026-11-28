@@ -104,18 +104,18 @@ type Client struct {
 	GroupName string
 	BlockName string
 
-	TCPKeepAlive       bool
-	TCPKeepAlivePeriod time.Duration
+	TCPKeepAlive         bool
+	TCPKeepAlivePeriod   time.Duration
 	tcpKeepAliveIdle     time.Duration
 	tcpKeepAliveInterval time.Duration
 	tcpKeepAliveCount    int
 	tcpUserTimeout       time.Duration
-	ReceiveChunkSize   int
-	ReceiveDeadline    time.Duration
-	SendDeadline       time.Duration
-	ReceiveTimeout     time.Duration
-	DialTimeout        time.Duration
-	Network            string // tcp/udp/unix
+	ReceiveChunkSize     int
+	ReceiveDeadline      time.Duration
+	SendDeadline         time.Duration
+	ReceiveTimeout       time.Duration
+	DialTimeout          time.Duration
+	Network              string // tcp/udp/unix
 
 	Host      string
 	Port      string
@@ -880,13 +880,9 @@ func (c *Client) IsConnected() bool {
 		defer span.End()
 	}
 
-	if c.Conn == nil {
-		if c.logger.Enabled(log.LevelDebug) {
-			c.logger.Debug("connection closed", "addr", net.JoinHostPort(c.Host, c.Port), "actor", c.ActorName)
-		}
-		return false
-	}
-
+	// connected is cleared before Close nils Conn, Host, Port, and ActorName.
+	// Reading those fields here races with Close; the atomic flag is the
+	// connection state.
 	return c.connected.Load()
 }
 

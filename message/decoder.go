@@ -4,18 +4,31 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/PointOfData/pod-os-go-client/log"
 )
 
-// decoderLogger is the logger used by DecodeMessage. Set via SetDecoderLogger.
-// Defaults to NoOpLogger when nil.
-var decoderLogger log.Logger
+// decoderLogger is the logger used by DecodeMessage when the caller does not
+// pass one. Set via SetDecoderLogger. Published as a pointer so a store of one
+// concrete logger cannot tear against a store of another (NoOpLogger vs
+// *SlogLogger). atomic.Value is not safe here: it panics when the dynamic type
+// changes. Nil means NoOpLogger.
+var decoderLogger atomic.Pointer[log.Logger]
 
 // SetDecoderLogger sets the logger used by DecodeMessage for decode errors and debug output.
-// Call from the application when creating a client to enable decode logging.
+// Safe to call while other goroutines are decoding. A nil logger selects NoOpLogger.
 func SetDecoderLogger(l log.Logger) {
-	decoderLogger = l
+	decoderLogger.Store(&l)
+}
+
+// currentDecoderLogger returns the logger installed by SetDecoderLogger, or NoOpLogger.
+func currentDecoderLogger() log.Logger {
+	p := decoderLogger.Load()
+	if p == nil || *p == nil {
+		return log.NoOpLogger{}
+	}
+	return *p
 }
 
 // decodeMessageSizeParam decodes a message size parameter from bytes
@@ -461,9 +474,9 @@ func transformHeaderMaptoMessageStruct(headerMap map[string]string, msg *Message
 }
 
 // logRawMessage logs the raw message bytes for debugging (limited to reasonable size).
-// Only logs when decoderLogger has Debug level enabled.
-func logRawMessage(message []byte) {
-	l := log.LoggerOrNoOp(decoderLogger)
+// Only logs when l has Debug level enabled.
+func logRawMessage(message []byte, l log.Logger) {
+	l = log.LoggerOrNoOp(l)
 	if !l.Enabled(log.LevelDebug) {
 		return
 	}
@@ -488,10 +501,17 @@ func setResponseError(msg *Message, errMsg string) {
 // DecodeMessage decodes a raw message byte array into a Message struct; and includes Response fields in Response struct.
 // Returns an error if decoding fails. The returned Message may have Response.Status="ERROR"
 // if the message was partially decoded but contains protocol errors.
+// Decode errors and debug output use the logger installed by SetDecoderLogger.
 func DecodeMessage(message []byte) (*Message, error) {
+	return DecodeMessageWithLogger(message, currentDecoderLogger())
+}
+
+// DecodeMessageWithLogger is DecodeMessage using l for decode errors and debug output.
+// A nil logger selects NoOpLogger. Safe to call concurrently with SetDecoderLogger.
+func DecodeMessageWithLogger(message []byte, l log.Logger) (*Message, error) {
 	// TODO: the efficiency of this method is dubious and must be re-evaluated.
 	var msg Message
-	l := log.LoggerOrNoOp(decoderLogger)
+	l = log.LoggerOrNoOp(l)
 	if l.Enabled(log.LevelDebug) {
 		l.Debug("decoding message", "message", string(message))
 	}
@@ -501,7 +521,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if int64(len(message)) > MaxMessageSizeBytes {
 		errMsg := fmt.Sprintf("message size %d bytes exceeds maximum allowed %d bytes", len(message), MaxMessageSizeBytes)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodePayloadTooLarge, errMsg, "message")
 	}
@@ -511,7 +531,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if len(message) < minMessageSize {
 		errMsg := fmt.Sprintf("message too short, expected at least %d bytes, got %d bytes", minMessageSize, len(message))
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeMessageTooShort, errMsg, "message")
 	}
@@ -521,21 +541,21 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to decode totalLength: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidSizeParam, errMsg, err)
 	}
 	if totalLength <= 0 {
 		errMsg := fmt.Sprintf("invalid totalLength: %d (must be positive)", totalLength)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeInvalidSizeParam, errMsg, "totalLength")
 	}
 	if totalLength > MaxMessageSizeBytes {
 		errMsg := fmt.Sprintf("totalLength %d bytes exceeds maximum allowed %d bytes", totalLength, MaxMessageSizeBytes)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodePayloadTooLarge, errMsg, "message")
 	}
@@ -544,14 +564,14 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to decode toLength: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidSizeParam, errMsg, err)
 	}
 	if toLength < 0 || toLength > MaxMessageSizeBytes {
 		errMsg := fmt.Sprintf("invalid toLength: %d (must be between 0 and %d)", toLength, MaxMessageSizeBytes)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeInvalidSizeParam, errMsg, "toLength")
 	}
@@ -560,14 +580,14 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to decode fromLength: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidSizeParam, errMsg, err)
 	}
 	if fromLength < 0 || fromLength > MaxMessageSizeBytes {
 		errMsg := fmt.Sprintf("invalid fromLength: %d (must be between 0 and %d)", fromLength, MaxMessageSizeBytes)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeInvalidSizeParam, errMsg, "fromLength")
 	}
@@ -576,14 +596,14 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to decode headerLength: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidSizeParam, errMsg, err)
 	}
 	if headerLength < 0 || headerLength > MaxMessageSizeBytes {
 		errMsg := fmt.Sprintf("invalid headerLength: %d (must be between 0 and %d)", headerLength, MaxMessageSizeBytes)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeInvalidSizeParam, errMsg, "headerLength")
 	}
@@ -591,7 +611,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to decode messageType: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidSizeParam, errMsg, err)
 	}
@@ -599,7 +619,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to decode dataType: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidSizeParam, errMsg, err)
 	}
@@ -607,14 +627,14 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to decode payloadDataLength: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidSizeParam, errMsg, err)
 	}
 	if payloadDataLength < 0 || payloadDataLength > MaxMessageSizeBytes {
 		errMsg := fmt.Sprintf("invalid payloadDataLength: %d (must be between 0 and %d)", payloadDataLength, MaxMessageSizeBytes)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeInvalidSizeParam, errMsg, "payloadDataLength")
 	}
@@ -641,28 +661,28 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if int64(len(message)) < toEnd {
 		errMsg := fmt.Sprintf("message too short for to field, expected at least %d bytes, got %d bytes", toEnd, len(message))
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeMessageTooShort, errMsg, "to")
 	}
 	if int64(len(message)) < fromEnd {
 		errMsg := fmt.Sprintf("message too short for from field, expected at least %d bytes, got %d bytes", fromEnd, len(message))
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeMessageTooShort, errMsg, "from")
 	}
 	if int64(len(message)) < headerEnd {
 		errMsg := fmt.Sprintf("message too short for header, expected at least %d bytes, got %d bytes", headerEnd, len(message))
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeMessageTooShort, errMsg, "header")
 	}
 
 	// Set Envelope fields
 	msg.To = string(message[toStart:toEnd])
-	
+
 	// Handle From field with potential routing data
 	// Pod-OS may return routing info like: address|gateway,client,timestamp
 	// We only want the address part (position 0 when split on '|')
@@ -678,7 +698,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to decode header: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidHeader, errMsg, err)
 	}
@@ -689,7 +709,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if int64(len(message)) < messageTypeEnd {
 		errMsg := fmt.Sprintf("message too short for messageType, expected at least %d bytes, got %d bytes", messageTypeEnd, len(message))
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeMessageTooShort, errMsg, "messageType")
 	}
@@ -700,7 +720,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to parse messageType: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidMessageType, errMsg, err)
 	}
@@ -709,7 +729,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if !ok {
 		errMsg := "header transformation failed"
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeHeaderTransformationFailed, errMsg, "header")
 	}
@@ -732,7 +752,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 		if !found {
 			errMsg := fmt.Sprintf("unknown messageType: %d with command: %s", messageType, command)
 			l.Error("decode error", "error", errMsg)
-			logRawMessage(message)
+			logRawMessage(message, l)
 			setResponseError(&msg, errMsg)
 			return &msg, DecodeErrorWithField(ErrCodeDecodeInvalidMessageType, errMsg, "messageType")
 		}
@@ -744,7 +764,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if int64(len(message)) < dataTypeEnd {
 		errMsg := fmt.Sprintf("message too short for dataType, expected at least %d bytes, got %d bytes", dataTypeEnd, len(message))
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, DecodeErrorWithField(ErrCodeDecodeMessageTooShort, errMsg, "dataType")
 	}
@@ -755,7 +775,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 	if err != nil {
 		errMsg := fmt.Sprintf("failed to parse dataType: %s", err)
 		l.Error("decode error", "error", errMsg)
-		logRawMessage(message)
+		logRawMessage(message, l)
 		setResponseError(&msg, errMsg)
 		return &msg, WrapDecodeError(ErrCodeDecodeInvalidDataType, errMsg, err)
 	}
@@ -770,7 +790,7 @@ func DecodeMessage(message []byte) (*Message, error) {
 		if int64(len(message)) < payloadEnd {
 			errMsg := fmt.Sprintf("message too short for payload, expected at least %d bytes, got %d bytes", payloadEnd, len(message))
 			l.Error("decode error", "error", errMsg)
-			logRawMessage(message)
+			logRawMessage(message, l)
 			setResponseError(&msg, errMsg)
 			return &msg, DecodeErrorWithField(ErrCodeDecodeMessageTooShort, errMsg, "payload")
 		}

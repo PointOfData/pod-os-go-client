@@ -210,7 +210,6 @@ func NewClient(ctx context.Context, cfg config.Config) (*Client, error) {
 	}
 
 	logger := log.LoggerFromConfig(cfg.Logger, log.Level(cfg.LogLevel))
-	message.SetDecoderLogger(logger)
 
 	// Create unique key for this client
 	key := getClientKey(cfg.ClientName, cfg.GatewayActorName)
@@ -306,13 +305,13 @@ func NewClient(ctx context.Context, cfg config.Config) (*Client, error) {
 
 	if logger.Enabled(log.LevelDebug) {
 		logger.Debug("wire: sending GatewayId frame",
-			"intent",       idMsg.Envelope.Intent.Name,
+			"intent", idMsg.Envelope.Intent.Name,
 			"message_type", idMsg.Envelope.Intent.MessageType,
-			"to",           idMsg.Envelope.To,
-			"from",         idMsg.Envelope.From,
-			"msg_id",       idMsg.Envelope.MessageId,
-			"header",       socketMsg.Header,
-			"total_bytes",  len(socketMsg.MessageBytes),
+			"to", idMsg.Envelope.To,
+			"from", idMsg.Envelope.From,
+			"msg_id", idMsg.Envelope.MessageId,
+			"header", socketMsg.Header,
+			"total_bytes", len(socketMsg.MessageBytes),
 		)
 	}
 
@@ -349,7 +348,7 @@ func NewClient(ctx context.Context, cfg config.Config) (*Client, error) {
 		return nil, fmt.Errorf("received empty ID response from %s", cfg.GatewayActorName)
 	}
 
-	idResponse, decodeErr := message.DecodeMessage(idResponseBytes)
+	idResponse, decodeErr := message.DecodeMessageWithLogger(idResponseBytes, logger)
 	if decodeErr != nil {
 		conn.Close()
 		return nil, fmt.Errorf("failed to decode ID response: %w", decodeErr)
@@ -396,13 +395,13 @@ func NewClient(ctx context.Context, cfg config.Config) (*Client, error) {
 
 		if logger.Enabled(log.LevelDebug) {
 			logger.Debug("wire: sending GatewayStreamOn frame",
-				"intent",       streamOnMsg.Envelope.Intent.Name,
+				"intent", streamOnMsg.Envelope.Intent.Name,
 				"message_type", streamOnMsg.Envelope.Intent.MessageType,
-				"to",           streamOnMsg.Envelope.To,
-				"from",         streamOnMsg.Envelope.From,
-				"msg_id",       streamOnMsg.Envelope.MessageId,
-				"header",       streamOnSocketMsg.Header,
-				"total_bytes",  len(streamOnSocketMsg.MessageBytes),
+				"to", streamOnMsg.Envelope.To,
+				"from", streamOnMsg.Envelope.From,
+				"msg_id", streamOnMsg.Envelope.MessageId,
+				"header", streamOnSocketMsg.Header,
+				"total_bytes", len(streamOnSocketMsg.MessageBytes),
 			)
 		}
 
@@ -1050,7 +1049,7 @@ func (c *Client) receiveLoop() {
 		}
 
 		// Decode the response
-		response, decodeErr := message.DecodeMessage(responseBytes)
+		response, decodeErr := message.DecodeMessageWithLogger(responseBytes, c.logger)
 		if decodeErr != nil {
 			c.logger.Error("failed to decode response", "actor", c.gatewayActorName, "error", decodeErr)
 			continue
@@ -1374,13 +1373,13 @@ func (c *Client) reAuthenticate() error {
 
 	if c.logger.Enabled(log.LevelDebug) {
 		c.logger.Debug("wire: sending GatewayId frame (re-auth)",
-			"intent",       idMsg.Envelope.Intent.Name,
+			"intent", idMsg.Envelope.Intent.Name,
 			"message_type", idMsg.Envelope.Intent.MessageType,
-			"to",           idMsg.Envelope.To,
-			"from",         idMsg.Envelope.From,
-			"msg_id",       idMsg.Envelope.MessageId,
-			"header",       socketMsg.Header,
-			"total_bytes",  len(socketMsg.MessageBytes),
+			"to", idMsg.Envelope.To,
+			"from", idMsg.Envelope.From,
+			"msg_id", idMsg.Envelope.MessageId,
+			"header", socketMsg.Header,
+			"total_bytes", len(socketMsg.MessageBytes),
 		)
 	}
 
@@ -1412,7 +1411,7 @@ func (c *Client) reAuthenticate() error {
 		return fmt.Errorf("received empty ID response from %s", c.gatewayActorName)
 	}
 
-	idResponse, decodeErr := message.DecodeMessage(idResponseBytes)
+	idResponse, decodeErr := message.DecodeMessageWithLogger(idResponseBytes, c.logger)
 	if decodeErr != nil {
 		return fmt.Errorf("failed to decode ID response: %w", decodeErr)
 	}
@@ -1448,13 +1447,13 @@ func (c *Client) reAuthenticate() error {
 
 		if c.logger.Enabled(log.LevelDebug) {
 			c.logger.Debug("wire: sending GatewayStreamOn frame (re-auth)",
-				"intent",       streamOnMsg.Envelope.Intent.Name,
+				"intent", streamOnMsg.Envelope.Intent.Name,
 				"message_type", streamOnMsg.Envelope.Intent.MessageType,
-				"to",           streamOnMsg.Envelope.To,
-				"from",         streamOnMsg.Envelope.From,
-				"msg_id",       streamOnMsg.Envelope.MessageId,
-				"header",       streamOnSocketMsg.Header,
-				"total_bytes",  len(streamOnSocketMsg.MessageBytes),
+				"to", streamOnMsg.Envelope.To,
+				"from", streamOnMsg.Envelope.From,
+				"msg_id", streamOnMsg.Envelope.MessageId,
+				"header", streamOnSocketMsg.Header,
+				"total_bytes", len(streamOnSocketMsg.MessageBytes),
 			)
 		}
 
@@ -1633,7 +1632,7 @@ func (c *Client) doSendMessageSync(ctx context.Context, msg *message.Message) (*
 	}
 
 	// Decode response
-	responseMsg, err := message.DecodeMessage(responseBytes)
+	responseMsg, err := message.DecodeMessageWithLogger(responseBytes, c.logger)
 	if err != nil {
 		return responseMsg, fmt.Errorf("failed to decode response: %w", err)
 	}
@@ -1696,7 +1695,7 @@ func (c *Client) doSendMessageSyncRaw(ctx context.Context, msg *message.Message)
 	if receiveErr != nil {
 		return nil, nil, fmt.Errorf("failed to receive response: %w", convertGatewayError(receiveErr))
 	}
-	responseMsg, err := message.DecodeMessage(responseBytes)
+	responseMsg, err := message.DecodeMessageWithLogger(responseBytes, c.logger)
 	if err != nil {
 		return responseMsg, responseBytes, fmt.Errorf("failed to decode response: %w", err)
 	}

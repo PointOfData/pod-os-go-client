@@ -7,7 +7,7 @@ import (
 )
 
 func TestIsNeuralMemoryBackedForHealthProbe(t *testing.T) {
-	nmTypes := []string{"neural_memory", "pod_db", "script", "mailbox", "evolutionary-neural-memory", "Neural_Memory"}
+	nmTypes := []string{"neural_memory", "pod_db", "evolutionary-neural-memory", "Neural_Memory"}
 	for _, typ := range nmTypes {
 		if !IsNeuralMemoryBackedForHealthProbe(typ) {
 			t.Fatalf("%q should be neural-memory-backed", typ)

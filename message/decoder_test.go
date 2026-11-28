@@ -3,8 +3,12 @@ package message
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/PointOfData/pod-os-go-client/log"
 )
 
 // buildMinimalMessage creates a minimal valid AIP message for testing
@@ -286,4 +290,49 @@ func TestDecodeMessage_HeaderLengthBeyondAvailableBytes(t *testing.T) {
 	if decErr.Code != ErrCodeDecodeMessageTooShort || decErr.Field != "header" {
 		t.Errorf("DecodeError = {Code:%d, Field:%q}, want Code ErrCodeDecodeMessageTooShort and Field \"header\"", decErr.Code, decErr.Field)
 	}
+}
+
+// TestSetDecoderLoggerConcurrentWithDecode races SetDecoderLogger against DecodeMessage.
+// The two loggers have different concrete types (NoOpLogger vs *SlogLogger) so a torn
+// interface read panics or is reported by the race detector.
+func TestSetDecoderLoggerConcurrentWithDecode(t *testing.T) {
+	t.Cleanup(func() { SetDecoderLogger(nil) })
+
+	frame := buildMinimalMessage(
+		"actor@gateway.example.com",
+		"client@gateway.example.com",
+		"_type=store\t_status=OK",
+		1001,
+		0,
+		"",
+	)
+	slogger := log.NewSlogLogger(log.LevelDebug, io.Discard)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			if i%2 == 0 {
+				SetDecoderLogger(log.NoOpLogger{})
+			} else {
+				SetDecoderLogger(slogger)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			decoded, err := DecodeMessage(frame)
+			if err != nil {
+				t.Errorf("DecodeMessage: %v", err)
+				return
+			}
+			if decoded.Intent.Name != "StoreEventResponse" {
+				t.Errorf("Intent.Name = %q, want StoreEventResponse", decoded.Intent.Name)
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }
